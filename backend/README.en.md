@@ -35,6 +35,8 @@ The response contains actual order details, including `id`, `deploymentId`, `add
 - `GET /api/orders/:id`: store-server order lookup. `GET /api/orders` is the admin list.
 - `GET /api/status`: scan position, synchronization errors, and configuration status for the current deployment.
 - `GET /api/pay/:opaqueToken` and `GET /api/pay/:opaqueToken/qr`: public order payment details and QR code, with no admin privileges. Protect the complete payment URL as order information.
+  - `remainingUnits` is a string in base units after deducting eligible transfers, including those awaiting confirmation. Only invite payment when `canPay=true` and before expiry. Use `serverNow` for the countdown and refresh the amount on each poll. Screenshots cannot be revoked.
+  - The optional `due` in `GET /api/pay/:opaqueToken/qr?due=<remainingUnits>` checks the displayed quote; it cannot set the amount. On HTTP 409, the order is not payable or the quote changed. Refresh the order instead of reusing the old QR code.
 - `GET /health`: reports whether the process is alive and configured; it does not establish the health of payment verification.
 
 Recognize payments from ERC-20 Transfer records for the exact chain and token, required confirmations, and canonical-chain scanning. Do not add transfers across different token contracts. Keep `paid`, `syncHealthy`, business status, notification status, and collection status distinct. A zero current balance does not mean unpaid, and a successful collection does not mean the order was paid in full. Anyone may trigger a valid collection to the fixed payout.
@@ -103,7 +105,7 @@ A timeout or disconnect **does not prove failure or justify releasing inventory*
 | `GET /api/jobs` | Collection jobs and receipts |
 | `POST /api/jobs/:id/reconcile` | Reconcile with `{ "transactionHash": "<original transaction hash>" }`, without rebroadcast |
 | `GET /api/notifications` | Notification status |
-| `POST /api/notifications/:id/retry` | Requeue a retryable notification; body `{}` |
+| `POST /api/notifications/:id/retry` | Requeue a retryable notification; body `{}`. During delivery, HTTP 409 `NOTIFICATION_IN_FLIGHT` means wait for the result before deciding whether to requeue. |
 | `GET/POST /api/wallet/config` | Wallet connection configuration |
 | `POST /api/wallet/prepare` | Prepare a wallet collection job |
 | `POST /api/wallet/jobs/:id/begin`, `attach`, `cancel`, `resolve` | Record intent before sending and recover the original transaction |

@@ -26,6 +26,7 @@ function fixture(list = []) {
     anchors: () => [...anchors].sort((a, b) => b[0] - a[0]).map(([number, hash]) => ({ number, hash })),
     anchor: (number, hash) => anchors.set(number, hash), transaction: fn => fn(), saveOrder() {},
     deposits: () => [{ token: 'TOKEN', amount: '1000000', timestamp: Math.floor(Date.now() / 1000), blockNumber: 90 }],
+    depositsByOrder: () => new Map(list.map(o => [o.id, store.deposits(o.id)])),
   };
   const merchant = new Merchant(store, { externalWallet: true });
   const chain = {

@@ -76,7 +76,7 @@ function content(app, o, id) {
   if (!o) return { title: '订单详情', body: app.state.loaded.orders ? notice('warn', '当前部署下找不到这笔订单', '它可能属于另一个部署。订单只在创建它的部署下查询。') : loadingRows(5) };
   const p = payment(o.status), c = orderCollection(o), dep = app.selected();
   const activeJob = (o.collectionJobs || []).find(isActiveJob);
-  const canCollect = PAID_STATES.includes(o.status) && c.label !== '已归集' && !activeJob;
+  const canCollect = PAID_STATES.includes(o.status) && !c.swept && !activeJob;
   const checkoutUrl = location.origin + o.checkoutPath;
   return {
     title: literal(o.reference),
@@ -90,7 +90,7 @@ function content(app, o, id) {
         h('div', null, h('div', { class: 'k' }, '应付'), h('div', { class: 'v' }, amount(o.expectedAmount), ' ', o.symbol)),
         h('div', null, h('div', { class: 'k' }, '已确认'), h('div', { class: 'v' }, amount(o.confirmedAmount), ' ', o.symbol)),
         h('div', null, h('div', { class: 'k' }, '已检测（含未确认）'), h('div', { class: 'v' }, amount(o.receivedAmount), ' ', o.symbol))),
-      o.lateAmount && o.lateAmount !== '0' ? notice('warn', `过期后到账 ${amount(o.lateAmount)} ${o.symbol}`, '这部分不计入订单付款。资金在订单地址中，可以归集，但需要和顾客、商城人工核实如何处理。') : null,
+      BigInt(o.lateUnits ?? '0') > 0n ? notice('warn', `过期后到账 ${amount(o.lateAmount)} ${o.symbol}`, '这部分不计入订单付款。资金在订单地址中，可以归集，但需要和顾客、商城人工核实如何处理。') : null,
       o.otherTokens?.length ? notice('info', '这个地址还收到了其他支持币种', '其他币种不计入本订单付款，也不换算。可在下方“高级”中单独归集。') : null,
       h('div', null, h('div', { class: 'block-title' }, '付款信息'), kv([
         ['收款地址', copyable(o.address, { full: true })], ['付款币种', h('span', { translate: 'no' }, o.symbol, ' ', h('code', { class: 'subtle' }, shortAddr(o.token, 8, 6)))],

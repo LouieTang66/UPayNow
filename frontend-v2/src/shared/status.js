@@ -50,17 +50,36 @@ export function needsRecovery(j) { return j && (j.state === 'UNKNOWN' || j.state
 // success never implies every pair succeeded: read the per-pair events.
 export function orderCollection(order) {
   const jobs = order.collectionJobs || [];
-  const latest = jobs[0];
+  const same = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+  const matches = (hash, token) => same(hash, order.orderHash) && same(token, order.token);
+  const eventsOf = j => (j.events || []).filter(e => matches(e.orderHash, e.token)
+    && (e.name === 'Collected' || e.name === 'CollectFailed'));
+  // Never treat a different token, wrong-token sweep or a whole batch as the invoice leg.
+  const relevant = jobs.filter(j => j.wrongToken == null && !j.recoveryOnly
+    && (j.chainId == null || order.chainId == null || Number(j.chainId) === Number(order.chainId))
+    && (!j.factory || !order.factory || same(j.factory, order.factory))
+    && (j.pairs?.length ? j.pairs.some(p => matches(p.orderIdHash, p.token)) : eventsOf(j).length));
+  const latest = relevant[0];
   if (!latest) return PAID_STATES.includes(order.status) || order.status === 'LATE_PAYMENT'
     ? { label: '未归集', tone: 'neutral', job: null } : { label: '—', tone: 'neutral', job: null, none: true };
+  const receipts = relevant.filter(j => j.state === 'MINED' && j.outcome !== 'REVERTED');
+  const sweptUnits = receipts.flatMap(eventsOf).reduce((total, e) =>
+    e.name === 'Collected' ? total + BigInt(e.amount ?? 0) : total, 0n);
+  const info = { job: latest, sweptUnits };
   if (latest.state === 'MINED' && latest.outcome !== 'REVERTED') {
-    const events = (latest.events || []).filter(e => !e.orderHash || e.orderHash === order.orderHash);
-    if (events.some(e => e.name === 'CollectFailed')) return { label: '归集失败', tone: 'danger', job: latest };
-    if (events.some(e => e.name === 'Collected' || e.name === 'WrongTokenCollected')) return { label: '已归集', tone: 'ok', job: latest };
-    return { label: '已执行 · 无余额', tone: 'neutral', job: latest };
+    const events = eventsOf(latest);
+    if (events.some(e => e.name === 'CollectFailed')) return { ...info, label: '归集失败', tone: 'danger' };
+    if (events.some(e => e.name === 'Collected' && BigInt(e.amount ?? 0) > 0n)) {
+      // A new deposit (even in the same block) warrants a fresh balance check.
+      const newer = (order.deposits || []).some(d => same(d.token, order.token) && d.blockNumber >= latest.blockNumber);
+      if (newer || BigInt(order.receivedUnits ?? 0) > sweptUnits)
+        return { ...info, label: '需核对余额', tone: 'info' };
+      return { ...info, label: '已归集', tone: 'ok', swept: true };
+    }
+    return { ...info, label: '已执行 · 无余额', tone: 'neutral' };
   }
   const s = job(latest);
-  return { label: s.label, tone: s.tone, job: latest };
+  return { ...info, label: s.label, tone: s.tone };
 }
 
 export const NOTIFY = {
@@ -149,6 +168,7 @@ const ERRORS = {
   UNCERTAIN_TRANSACTION_CANNOT_CANCEL: '结果未知的交易不能直接取消，请先登记原哈希或按流程结案。',
   EXPLICIT_RISK_ACKNOWLEDGEMENT_REQUIRED: '需要勾选风险确认并填写至少 4 个字的说明。',
   KNOWN_TRANSACTION_REQUIRES_RECONCILIATION: '这笔任务已有交易哈希，只能通过链上核对结案。',
+  NOTIFICATION_IN_FLIGHT: '通知正在发送，请等待结果后再重新排队。',
   NOTIFICATION_NOT_RETRYABLE: '只有待发送或失败的通知可以重新排队。',
   HANDOFF_NOT_ENABLED: '手机入口未启用。',
   TUNNEL_BUSY: '已有一个手机入口正在开放，请先处理或关闭。',

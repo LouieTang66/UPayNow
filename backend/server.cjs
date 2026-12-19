@@ -122,8 +122,18 @@ async function start(options = {}) {
         const found = deployments ? deployments.findPublic(publicMatch[1]) : { engine: root, order: store.publicOrder(publicMatch[1]) };
         const order = found?.order; requireValue(order, 'NOT_FOUND', 404);
         if (publicMatch[2]) {
-          const uri = `ethereum:${order.token}@${order.chainId}/transfer?address=${order.address}&uint256=${order.expectedUnits}`;
-          return send(response, 200, await QRCode.toString(uri, { type: 'svg', margin: 2, width: 240 }), { 'Content-Type': 'image/svg+xml' });
+          const engine = found.engine;
+          const { canPay, remainingUnits } = engine.merchant.checkout(order);
+          requireValue(canPay, 'ORDER_NOT_PAYABLE', 409);
+          // The query pins a displayed quote, never supplies the transfer amount.
+          const quoted = url.searchParams.getAll('due');
+          requireValue(!quoted.length || (quoted.length === 1 && quoted[0] === remainingUnits), 'CHECKOUT_CHANGED', 409);
+          const uri = `ethereum:${order.token}@${order.chainId}/transfer?address=${order.address}&uint256=${remainingUnits}`;
+          const svg = await QRCode.toString(uri, { type: 'svg', margin: 2, width: 240 });
+          const current = engine.store.order(order.id);
+          const fresh = current && engine.merchant.checkout(current);
+          requireValue(fresh?.canPay && fresh.remainingUnits === remainingUnits, 'CHECKOUT_CHANGED', 409);
+          return send(response, 200, svg, { 'Content-Type': 'image/svg+xml' });
         }
         const view = found.engine.merchant.detail(order, true);
         const epayReturnUrl = epay?.engine === found.engine ? epay.returnFor(order) : null;
@@ -191,7 +201,7 @@ async function start(options = {}) {
           requireValue(!deployments || !merchant.chain, 'USE_ADD_DEPLOYMENT', 409);
           return send(response, 200, await merchant.configure(input));
         }
-        if (isGet && route === '/api/orders') return send(response, 200, store.orders().map(o => merchant.detail(o)));
+        if (isGet && route === '/api/orders') return send(response, 200, merchant.listDetails());
         if (isPost && route === '/api/orders') {
           const input = await body(request);
           requireValue(!input.deploymentId || !request.headers['x-upay-deployment'] || input.deploymentId === selectedId, 'DEPLOYMENT_SCOPE_MISMATCH', 409);
@@ -242,9 +252,9 @@ async function start(options = {}) {
         if (isGet && route === '/api/notifications') return send(response, 200, store.notifications());
         const retry = route.match(/^\/api\/notifications\/(.+)\/retry$/);
         if (isPost && retry) {
-          await body(request); const n = store.notifications().find(x => x.id === decodeURIComponent(retry[1])); requireValue(n, 'NOT_FOUND', 404);
-          requireValue(['PENDING', 'FAILED'].includes(n.state), 'NOTIFICATION_NOT_RETRYABLE', 409);
-          n.state = 'PENDING'; n.attempts = 0; n.nextAttempt = 0; n.queuedAt = Date.now(); store.notify(n); return send(response, 200, { ok: true });
+          await body(request);
+          selected.hooks.retry(decodeURIComponent(retry[1]));
+          return send(response, 200, { ok: true });
         }
         throw new AppError('NOT_FOUND', 404);
       }

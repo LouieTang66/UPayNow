@@ -178,6 +178,8 @@
   "未归集": "Not swept",
   "归集失败": "Sweep failed",
   "已归集": "Swept",
+  "需核对余额": "Check balance",
+  "通知正在发送，请等待结果后再重新排队。": "Delivery in progress. Wait for the result before requeuing.",
   "已执行 · 无余额": "Executed · No balance",
   "待发送": "Pending delivery",
   "已送达": "Delivered",

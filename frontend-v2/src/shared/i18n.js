@@ -23,6 +23,8 @@ const extras = {
 const messages = new Map(Object.entries({ ...epayOperations, ...adminPages, ...shared, ...publicPages, ...extras }));
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const recursiveSlots = new Map([
+  ['向此地址转入 {0}（{1}）', [1]],
+  ['只在 {0} 上转入 {1}，转到其他网络或其他币种不会计入付款。', [0]],
   ['复制 {0}', [0]], ['已同步 · {0}', [0]], ['{0}前', [0]], ['{0}后', [0]], ['更新于 {0}', [0]],
   ['预期 Factory：{0}。签名钱包必须为 {1}。{2}', [2]],
   ['{0} · {1} 笔订单', [0]], ['{0} · 发起于 {1}（{2}）', [0, 2]], ['失败（{0}），资金仍在订单地址', [0]],

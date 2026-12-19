@@ -50,12 +50,28 @@ class Chain {
     throw new AppError('CONNECTED_WALLET_REQUIRED', 409);
   }
   async logs(from, to, orders) {
-    const found = [];
-    for (let i = 0; i < orders.length; i += 100) {
-      found.push(...await this.provider.getLogs({ fromBlock: from, toBlock: to,
-        address: this.config.tokens.map(t => t.address),
-        topics: [transfer.getEvent('Transfer').topicHash, null,
-          orders.slice(i, i + 100).map(o => ethers.zeroPadValue(o.address, 32))] }));
+    const found = [], tokens = this.config.tokens.map(t => t.address);
+    // Keep the old 100 x 200 address/block budget for backfills. Short live
+    // windows can group more topics, including every paid and expired address.
+    const span = to - from + 1;
+    const preferred = Math.min(400, Math.max(100, Math.floor(20000 / span)));
+    let size = this.logBatchLimit ?? preferred;
+    for (let i = 0; i < orders.length;) {
+      const topics = orders.slice(i, i + size).map(o => ethers.zeroPadValue(o.address, 32));
+      let page;
+      try {
+        page = await this.provider.getLogs({ fromBlock: from, toBlock: to, address: tokens,
+          topics: [transfer.getEvent('Transfer').topicHash, null, topics] });
+      } catch (error) {
+        // Retry exactly the same offset on providers with a smaller OR limit.
+        // If a legacy-size query also fails, fail the entire range, never advance the cursor.
+        if (topics.length <= 100) throw error;
+        size = 100;
+        continue;
+      }
+      if (size < preferred) this.logBatchLimit = size;
+      for (const log of page) found.push(log);
+      i += topics.length;
     }
     return found;
   }

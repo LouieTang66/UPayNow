@@ -35,6 +35,8 @@ curl --fail-with-body "$BASE_URL/api/orders" \
 - `GET /api/orders/:id`：商城后台查单；`GET /api/orders` 为管理列表。
 - `GET /api/status`：当前部署的扫描位置、同步错误与配置状态。
 - `GET /api/pay/:opaqueToken`、`GET /api/pay/:opaqueToken/qr`：公开订单付款信息及二维码，无管理权限；完整付款链接应按订单信息保管。
+  - `remainingUnits` 是扣除已检测的有效到账（包括待确认部分）后的剩余最小单位字符串。只有 `canPay=true` 且未过期才应引导付款。使用 `serverNow` 对齐倒计时，并在每次轮询后核对金额；旧二维码截图无法自动失效。
+  - `GET /api/pay/:opaqueToken/qr?due=<remainingUnits>` 中的 `due` 仅校验页面金额，不能指定付款金额。不可付款或金额变化时返回 409，请重新查单，不要继续使用旧码。
 - `GET /health`：进程存活及是否配置，不是支付核验健康证明。
 
 以准确链和 token 的 ERC-20 Transfer 记录、确认数与规范链扫描认定付款；不同 CA 不相加。`paid`、`syncHealthy`、业务状态、通知和归集状态必须区分。当前余额为零不代表未付，归集成功也不代表已付足；任何人可向固定 payout 触发合法归集。
@@ -103,7 +105,7 @@ curl --fail-with-body -X POST "$BASE_URL/api/orders/$ORDER_ID/accept-late-paymen
 | `GET /api/jobs` | 归集任务与回执 |
 | `POST /api/jobs/:id/reconcile` | `{ "transactionHash": "<原交易哈希>" }` 核对，不重广播 |
 | `GET /api/notifications` | 通知状态 |
-| `POST /api/notifications/:id/retry` | 对可重试通知重新排队，body `{}` |
+| `POST /api/notifications/:id/retry` | 对可重试通知重新排队，body `{}`。发送中返回 409 `NOTIFICATION_IN_FLIGHT`，请等待本次结果，再按需重排。 |
 | `GET/POST /api/wallet/config` | 钱包连接配置 |
 | `POST /api/wallet/prepare` | 准备钱包归集任务 |
 | `POST /api/wallet/jobs/:id/begin`、`attach`、`cancel`、`resolve` | 发送前登记及原交易恢复流程 |

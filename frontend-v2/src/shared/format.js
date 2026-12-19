@@ -1,12 +1,12 @@
 // Formatting helpers. Amounts stay as decimal strings from the backend; any
 // arithmetic uses BigInt minimum units. Different tokens / chains are never summed.
 
+import networkLabels from '../../../backend/network-labels.json' with { type: 'json' };
+
 export const CHAINS = {
   1: { name: 'Ethereum', native: 'ETH' },
-  56: { name: 'BNB Smart Chain', native: 'BNB' },
   137: { name: 'Polygon', native: 'POL' },
-  8453: { name: 'Base', native: 'ETH' },
-  42161: { name: 'Arbitrum One', native: 'ETH' },
+  ...networkLabels,
 };
 
 export function chainName(chainId, fallback) {

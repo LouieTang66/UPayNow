@@ -8,6 +8,8 @@ const { acquireStateOwnership } = require('./state-ownership.cjs');
 class Store {
   constructor(dir) {
     this.dir = dir;
+    // In-process invalidation only. A new owner always starts with a full ledger read.
+    this.ledgerRevision = 0;
     this.releaseOwnership = acquireStateOwnership(dir);
     try {
       this.db = new DatabaseSync(path.join(dir, 'merchant.sqlite'));
@@ -62,11 +64,21 @@ class Store {
     this.db.prepare(`INSERT INTO orders VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body`)
       .run(o.id, o.reference, o.publicToken, JSON.stringify(o));
   }
+  depositsByOrder() {
+    const grouped = new Map();
+    for (const row of this.db.prepare('SELECT order_id, body FROM deposits ORDER BY order_id, block_number, event_id').iterate()) {
+      if (!grouped.has(row.order_id)) grouped.set(row.order_id, []);
+      grouped.get(row.order_id).push(JSON.parse(row.body));
+    }
+    return grouped;
+  }
   deposits(id) { return this.db.prepare('SELECT body FROM deposits WHERE order_id=? ORDER BY block_number,event_id').all(id).map(r => JSON.parse(r.body)); }
   deposit(d) {
     this.db.prepare('INSERT OR IGNORE INTO deposits VALUES (?,?,?,?)').run(d.eventId, d.orderId, d.blockNumber, JSON.stringify(d));
+    this.ledgerRevision++;
   }
   rollbackAfter(number) {
+    this.ledgerRevision++;
     this.db.prepare('DELETE FROM deposits WHERE block_number>?').run(number);
     this.db.prepare('DELETE FROM anchors WHERE number>?').run(number);
     this.set('cursor', number);
@@ -113,6 +125,13 @@ class Store {
   saveEpayOperatorReview(reference, review) {
     this.db.prepare('INSERT INTO epay_operator_reviews(reference,revision,body) VALUES (?,?,?)')
       .run(reference, review.revision, JSON.stringify(review));
+  }
+  notification(id) {
+    const row = this.db.prepare('SELECT body FROM notifications WHERE id=?').get(id);
+    return row ? JSON.parse(row.body) : null;
+  }
+  pendingNotificationIds() {
+    return this.db.prepare("SELECT id FROM notifications WHERE state='PENDING' ORDER BY rowid").all().map(r => r.id);
   }
   notifications() { return this.db.prepare('SELECT body FROM notifications ORDER BY rowid').all().map(r => JSON.parse(r.body)); }
   notify(n) { this.db.prepare('INSERT INTO notifications VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,body=excluded.body').run(n.id, n.state, JSON.stringify(n)); }

@@ -22,6 +22,7 @@ class Webhooks {
     this.timeoutMs = timeoutMs; this.lookup = lookup;
     this.secret = store.secret('webhook'); this.running = false;
     this.closing = false; this.tickPromise = null; this.active = new Set();
+    this.sending = new Set();
   }
   async target(value) {
     const url = new URL(value);
@@ -106,11 +107,22 @@ class Webhooks {
     });
     return this.tickPromise;
   }
+  retry(id) {
+    // A single owner per store. Check and update without yielding to a delivery.
+    const n = this.store.notification(id);
+    requireValue(n, 'NOT_FOUND', 404);
+    requireValue(!this.sending.has(id), 'NOTIFICATION_IN_FLIGHT', 409);
+    requireValue(['PENDING', 'FAILED'].includes(n.state), 'NOTIFICATION_NOT_RETRYABLE', 409);
+    n.state = 'PENDING'; n.attempts = 0; n.nextAttempt = 0; n.queuedAt = Date.now();
+    this.store.notify(n);
+  }
   async runTick() {
     const seen = new Set();
-    for (const n of this.store.notifications()) {
+    for (const id of this.store.pendingNotificationIds()) {
       if (this.closing) break;
-      if (n.state !== 'PENDING' || seen.has(n.orderId)) continue;
+      // A manual retry may have reset another event while an earlier send awaited I/O.
+      const n = this.store.notification(id);
+      if (n?.state !== 'PENDING' || seen.has(n.orderId)) continue;
       if (this.stale(n)) {
         n.state = 'CANCELLED'; this.store.notify(n); continue;
       }
@@ -120,12 +132,15 @@ class Webhooks {
       // Persist the attempt first. Retrying after a crash uses the SAME event ID/body.
       n.nextAttempt = Date.now() + Math.min(3600000, 1000 * 2 ** n.attempts);
       this.store.notify(n);
-      let ok = false;
-      try { ok = await this.send(n); } catch {}
-      if (this.stale(n)) n.state = 'CANCELLED';
-      else if (ok) n.state = 'DELIVERED';
-      else if (!this.closing && n.attempts >= 8) n.state = 'FAILED';
-      this.store.notify(n);
+      this.sending.add(n.id);
+      try {
+        let ok = false;
+        try { ok = await this.send(n); } catch {}
+        if (this.stale(n)) n.state = 'CANCELLED';
+        else if (ok) n.state = 'DELIVERED';
+        else if (!this.closing && n.attempts >= 8) n.state = 'FAILED';
+        this.store.notify(n);
+      } finally { this.sending.delete(n.id); }
     }
   }
 }

@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const context = vm.createContext({ document: { getElementById: () => ({}) }, location: { pathname: '/pay/unit-fixture' } });
 const modern = path.join(__dirname, '../../frontend-v2/src');
-vm.runInContext(fs.readFileSync(path.join(modern, 'shared/format.js'), 'utf8').replace(/^export /gm, ''), context);
+Object.assign(context, require(path.join(modern, 'shared/format.js')));
 const checkout = fs.readFileSync(path.join(modern, 'public/checkout.js'), 'utf8').replace(/^import .*;\n/gm, '');
 const boundary = checkout.indexOf('\nlet latest =');
 assert.notEqual(boundary, -1, 'checkout pure status helper boundary must exist');

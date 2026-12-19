@@ -22,10 +22,12 @@ export function collectableByToken(orders) {
   for (const o of orders) {
     if (!PAID_STATES.includes(o.status)) continue;
     const c = orderCollection(o);
-    if (c.label === '已归集' || c.job && needsRecovery(c.job)) continue;
+    if (c.swept || c.job && needsRecovery(c.job)) continue;
     const key = o.token.toLowerCase();
     const cur = map.get(key) || { token: o.token, symbol: o.symbol, decimals: o.decimals, total: 0n, count: 0 };
-    cur.total += units(o.confirmedAmount, o.decimals); cur.count++;
+    const remaining = units(o.confirmedAmount, o.decimals) - (c.sweptUnits ?? 0n);
+    if (remaining <= 0n) continue;
+    cur.total += remaining; cur.count++;
     map.set(key, cur);
   }
   return [...map.values()];

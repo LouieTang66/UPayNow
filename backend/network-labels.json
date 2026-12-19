@@ -1,0 +1,9 @@
+{
+  "56": { "name": "BNB Smart Chain", "native": "BNB" },
+  "42161": { "name": "Arbitrum One", "native": "ETH" },
+  "8453": { "name": "Base", "native": "ETH" },
+  "9745": { "name": "Plasma", "native": "XPL" },
+  "196": { "name": "X Layer", "native": "OKB" },
+  "97": { "name": "BSC Testnet（测试网）", "native": "tBNB" },
+  "11155111": { "name": "Ethereum Sepolia（测试网）", "native": "ETH" }
+}

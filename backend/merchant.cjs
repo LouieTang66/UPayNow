@@ -118,24 +118,43 @@ class Merchant {
       return o;
     });
   }
-  recalculate(head, orders = this.store.orders()) {
+  recalculate(head, orders = this.store.orders(), { idle = false, accepting = false } = {}) {
+    const now = Date.now();
+    if (idle) {
+      // No deposit changes since the last committed pass. Only confirmation depth
+      // and wall-clock expiry can change the derived state. Never skip a log query.
+      orders = orders.filter(o => o.receivedUnits !== o.confirmedUnits
+        || (['WAITING', 'PARTIAL'].includes(o.status) && now > o.expiresAt)
+        || (o.status === 'EXPIRED' && now <= o.expiresAt));
+    }
+    if (!orders.length) return;
+    const grouped = orders.length > 1 ? this.store.depositsByOrder() : null;
     for (const o of orders) {
-      const all = this.store.deposits(o.id);
+      const all = grouped ? (grouped.get(o.id) ?? []) : this.store.deposits(o.id);
+      const emptyStatus = now > o.expiresAt ? 'EXPIRED' : 'WAITING';
+      if (!accepting && !all.length && !o.paid && o.status === emptyStatus && !o.otherTokens?.length
+        && o.receivedUnits === '0' && o.confirmedUnits === '0' && o.lateUnits === '0'
+        && (o.lateReceivedUnits ?? '0') === '0') continue;
       const selected = all.filter(d => d.token === o.token);
       const approved = new Set(o.latePaymentAcceptance?.depositIds || []);
       const eligible = selected.filter(d => d.timestamp * 1000 <= o.expiresAt || approved.has(d.eventId));
       const confirmed = eligible.filter(d => head - d.blockNumber + 1 >= this.chain.config.confirmations);
       const sum = entries => entries.reduce((n, d) => n + BigInt(d.amount), 0n);
       const total = sum(eligible), accepted = sum(confirmed), late = sum(selected) - total;
-      o.lateReceivedUnits = sum(selected.filter(d => d.timestamp * 1000 > o.expiresAt)).toString();
+      const lateReceivedUnits = sum(selected.filter(d => d.timestamp * 1000 > o.expiresAt)).toString();
       const expected = BigInt(o.expectedUnits), wasPaid = o.paid, oldStatus = o.status;
-      o.receivedUnits = total.toString(); o.confirmedUnits = accepted.toString(); o.lateUnits = late.toString();
-      o.otherTokens = [...new Set(all.filter(d => d.token !== o.token).map(d => d.token))];
-      o.paid = accepted >= expected;
-      o.status = o.paid ? (accepted > expected ? 'OVERPAID' : 'PAID')
+      const receivedUnits = total.toString(), confirmedUnits = accepted.toString(), lateUnits = late.toString();
+      const otherTokens = [...new Set(all.filter(d => d.token !== o.token).map(d => d.token))];
+      const paid = accepted >= expected;
+      const status = paid ? (accepted > expected ? 'OVERPAID' : 'PAID')
         : total >= expected ? 'CONFIRMING'
-          : late > 0n ? 'LATE_PAYMENT' : Date.now() > o.expiresAt ? 'EXPIRED'
+          : late > 0n ? 'LATE_PAYMENT' : emptyStatus === 'EXPIRED' ? 'EXPIRED'
             : total > 0n ? 'PARTIAL' : 'WAITING';
+      if (!accepting && status === oldStatus && paid === wasPaid && receivedUnits === o.receivedUnits
+        && confirmedUnits === o.confirmedUnits && lateUnits === o.lateUnits
+        && lateReceivedUnits === (o.lateReceivedUnits ?? o.lateUnits)
+        && otherTokens.length === (o.otherTokens?.length ?? 0) && otherTokens.every((t, i) => t === o.otherTokens[i])) continue;
+      Object.assign(o, { receivedUnits, confirmedUnits, lateUnits, lateReceivedUnits, otherTokens, paid, status });
       if (o.status !== oldStatus || wasPaid !== o.paid) o.stateVersion++;
       if (!wasPaid && o.paid) o.generation++;
       this.store.saveOrder(o);
@@ -179,7 +198,7 @@ class Merchant {
         // Approve this confirmed ledger snapshot, never all future deposits.
         order.latePaymentAcceptance = { acceptedAt: Date.now(), blockNumber: head, blockHash: anchor.hash,
           depositIds: late.map(d => d.eventId), confirmedUnits: units.toString() };
-        this.recalculate(head, [order]);
+        this.recalculate(head, [order], { accepting: true });
       });
       return order;
     });
@@ -206,11 +225,17 @@ class Merchant {
         }
         const previousAnchor = this.store.anchors()[0];
         const orders = this.store.orders();
-        const byAddress = new Map(orders.map(o => [o.address.toLowerCase(), o]));
         const from = this.store.get('cursor', chain.config.startBlock - 1) + 1;
         const to = Math.min(head, from + 199);
+        const recalculate = () => {
+          const last = this.lastCalculation;
+          const idle = last && last.chain === chain && head >= last.head && last.depth === chain.config.confirmations
+            && last.revision != null && last.revision === this.store.ledgerRevision;
+          this.recalculate(head, orders, { idle });
+        };
         if (from <= to) {
           const logs = await chain.logs(from, to, orders), blocks = new Map(), deposits = [];
+          const byAddress = logs.length ? new Map(orders.map(o => [o.address.toLowerCase(), o])) : null;
           for (const log of logs) {
             if (log.removed) continue;
             const event = transfer.parseLog(log), o = byAddress.get(event.args.to.toLowerCase());
@@ -232,9 +257,12 @@ class Merchant {
           this.store.transaction(() => {
             for (const d of deposits) this.store.deposit(d);
             this.store.anchor(to, checkpoint.hash); this.store.set('cursor', to);
-            if (to === head) this.recalculate(head);
+            if (to === head) recalculate();
           });
-        } else this.store.transaction(() => this.recalculate(head));
+        } else this.store.transaction(recalculate);
+        // Publish only after COMMIT. Backfill windows with no recalculation do not
+        // consume the invalidation from a deposit or a rollback.
+        if (to === head) this.lastCalculation = { chain, head, depth: chain.config.confirmations, revision: this.store.ledgerRevision };
         await this.refreshJobs();
         this.store.set('lastHead', head);
         if (this.store.get('cursor') >= head) this.store.set('lastSync', Date.now());
@@ -452,20 +480,47 @@ class Merchant {
       await this.refreshJobs(); return this.store.job(id);
     });
   }
-  detail(o, publicView = false) {
-    const deposits = this.store.deposits(o.id);
+  syncHealthy(now = Date.now()) {
+    const lastSync = this.store.get('lastSync');
+    return !!lastSync && !this.store.get('syncError')
+      && this.store.get('cursor') >= this.store.get('lastHead', Infinity) && now - lastSync < 60000;
+  }
+  // Count unconfirmed on-time transfers too. Never ask for money already observed.
+  checkout(o, now = Date.now()) {
+    const due = BigInt(o.expectedUnits) - BigInt(o.receivedUnits);
+    const syncHealthy = this.syncHealthy(now);
+    return { remainingUnits: (due > 0n ? due : 0n).toString(), syncHealthy,
+      canPay: syncHealthy && !o.paid && due > 0n && now < o.expiresAt && ['WAITING', 'PARTIAL'].includes(o.status) };
+  }
+  listDetails() {
+    const orders = this.store.orders();
+    if (!orders.length) return [];
+    const jobs = new Map(), deposits = this.store.depositsByOrder(), syncHealthy = this.syncHealthy();
+    // Preserve newest-first order and the same publicJob redactions as detail().
+    for (const j of this.store.jobs()) {
+      const view = publicJob(j);
+      for (const id of new Set(j.orderIds || [])) {
+        if (!jobs.has(id)) jobs.set(id, []);
+        jobs.get(id).push(view);
+      }
+    }
+    return orders.map(o => this.detail(o, false, { jobs, deposits, syncHealthy }));
+  }
+  detail(o, publicView = false, index = null) {
     const common = { status: o.status, paid: o.paid, address: o.address, token: o.token, symbol: o.symbol,
       chainId: o.chainId, factory: o.factory, payout: this.chain.config.payout, expectedAmount: o.expectedAmount, decimals: o.decimals, expiresAt: o.expiresAt,
       receivedAmount: ethers.formatUnits(o.receivedUnits, o.decimals),
       confirmedAmount: ethers.formatUnits(o.confirmedUnits, o.decimals),
       lateAmount: ethers.formatUnits(o.lateUnits, o.decimals),
       lateReceivedAmount: ethers.formatUnits(o.lateReceivedUnits ?? o.lateUnits, o.decimals),
-      latePaymentAccepted: !!o.latePaymentAcceptance, otherTokens: o.otherTokens,
-      syncHealthy: !!this.store.get('lastSync') && !this.store.get('syncError')
-        && this.store.get('cursor') >= this.store.get('lastHead', Infinity)
-        && Date.now() - this.store.get('lastSync') < 60000 };
-    if (publicView) return common;
-    return { ...o, ...common, deposits, collectionJobs: this.store.jobs().filter(j => j.orderIds.includes(o.id)).map(publicJob),
+      latePaymentAccepted: !!o.latePaymentAcceptance, otherTokens: o.otherTokens };
+    if (publicView) {
+      const serverNow = Date.now();
+      return { ...common, ...this.checkout(o, serverNow), serverNow };
+    }
+    const deposits = index ? (index.deposits.get(o.id) ?? []) : this.store.deposits(o.id);
+    const collectionJobs = index ? (index.jobs.get(o.id) ?? []) : this.store.jobs().filter(j => j.orderIds?.includes(o.id)).map(publicJob);
+    return { ...o, ...common, syncHealthy: index?.syncHealthy ?? this.syncHealthy(), deposits, collectionJobs,
       checkoutPath: '/pay/' + o.publicToken };
   }
   close() { this.chain?.close(); }

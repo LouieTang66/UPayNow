@@ -35,6 +35,7 @@ test('runtime keeps selectable testnets but excludes personal presets and privat
 test('user package contains production source, not development fixtures, secrets or generated state', () => {
   const output = execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--silent'], { cwd: root, encoding: 'utf8' });
   const [pkg] = JSON.parse(output), files = pkg.files.map(file => file.path);
+  assert(files.includes('backend/network-labels.json'), 'shared network labels must ship with the server and checkout');
   for (const file of files) {
     assert.doesNotMatch(file, /(?:^|\/)(?:test|tests|fixtures|node_modules|verification[^/]*|screenshots|state|data)(?:\/|$)/, file);
     assert.doesNotMatch(file, /\.(?:secret|sqlite(?:-\w+)?|pem|key|log|map)$/, file);

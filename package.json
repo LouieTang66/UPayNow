@@ -39,6 +39,7 @@
   },
   "files": [
     "backend/*.cjs",
+    "backend/network-labels.json",
     "ops-public-deployer/*.cjs",
     "ops-public-deployer/*.js",
     "ops-public-deployer/*.html",
